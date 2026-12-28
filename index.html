@@ -1,3 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#c40000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
 <title>Dojo · Protótipo</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1169,6 +1175,7 @@ input{font:inherit;color:inherit;border:0;outline:0;background:transparent;width
 </aside>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
 (function(){
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
@@ -1501,5 +1508,140 @@ const start=(location.hash||'').slice(1);
 document.getElementById('splash').hidden=true; cur=null;
 show(document.getElementById(start)&&document.getElementById(start).classList.contains('scr')?start:'splash');
 addEventListener('hashchange',()=>{const h=location.hash.slice(1);if(h!==cur&&document.getElementById(h)&&document.getElementById(h).classList.contains('scr')){hist.length=0;show(h,'in-f')}});
+
+/* ---------- BANCO (Supabase) ---------- */
+(function(){
+if(!window.supabase){ toast('Sem conexão com o banco.'); return; }
+const db=window.supabase.createClient('https://besjmibtuxzqvkipcypf.supabase.co','sb_publishable_Tnlsd6rEwszuBkJ1uULAMQ_UX-HWkxa');
+let eu=null;
+const hoje=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Araguaina'}).format(new Date());
+const limpo=t=>String(t).replace(/[<>]/g,'');
+const erro=e=>{ if(e) toast('Erro: '+e.message); return !!e; };
+S.goals=[];
+
+async function carregar(){
+  const [m,c,p]=await Promise.all([
+    db.from('metas').select('id,nome').is('arquivada_em',null),
+    db.from('conclusoes').select('meta').eq('dia',hoje()),
+    db.from('perfis').select('apelido,codigo').eq('id',eu.id).single()]);
+  if(erro(m.error||c.error||p.error)) return;
+  const feitas=new Set(c.data.map(x=>x.meta));
+  S.goals=m.data.map(x=>({id:x.id,n:limpo(x.nome),o:'Estudos',dur:15,fq:'Todo dia',done:feitas.has(x.id)}));
+  S.codigo=p.data.codigo; const nome=limpo(p.data.apelido);
+  $$('.u-name').forEach(x=>x.textContent=nome.toUpperCase()); $$('.u-name2').forEach(x=>x.textContent=nome);
+  renderHome(); renderMetas();
+}
+async function entrar(user){
+  eu=user;
+  const nome=localStorage.getItem('dojo-apelido');
+  if(nome && nome.length>1){ await db.from('perfis').update({apelido:nome.slice(0,30)}).eq('id',eu.id); localStorage.removeItem('dojo-apelido'); }
+  await carregar(); hist.length=0; show('inicio','in-f');
+}
+db.auth.getSession().then(({data})=>{ if(data.session) entrar(data.session.user); });
+
+/* login e cadastro: captura o clique antes da navegação de enfeite */
+document.addEventListener('click',async e=>{
+  const login=e.target.closest('#login .btn[data-go="inicio"]'), cad=e.target.closest('#cad-senha .btn');
+  if(!login&&!cad) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if(login){
+    const {data,error}=await db.auth.signInWithPassword({email:$('#lg-email').value.trim(),password:$('#lg-pass').value});
+    if(!erro(error)) entrar(data.user);
+    return;
+  }
+  const senha=$('#cd-p1').value;
+  if(senha.length<8||senha!==$('#cd-p2').value) return toast('Senha: mínimo 8 e as duas iguais.');
+  localStorage.setItem('dojo-apelido',limpo($('#cd-nome').value.trim()));
+  const {data,error}=await db.auth.signUp({email:$('#cd-email').value.trim(),password:senha,options:{emailRedirectTo:location.origin+location.pathname}});
+  if(erro(error)) return;
+  if(data.session) entrar(data.user); else { toast('Confirma teu email e depois entra.'); go('login'); }
+},true);
+
+/* metas */
+const concluirTela=completeGoal;
+completeGoal=async g=>{
+  if(!g.id) return;
+  const {error}=await db.from('conclusoes').insert({meta:g.id});
+  if(!erro(error)) concluirTela(g);
+};
+document.addEventListener('click',e=>{
+  const ck=e.target.closest('[data-chk]'); if(!ck) return;
+  const g=S.goals[+ck.dataset.chk];
+  if(g&&g.done) db.from('conclusoes').delete().eq('meta',g.id).eq('dia',hoje()).then(r=>erro(r.error));
+},true);
+$('#nm-nome').maxLength=60;
+$('#nm-nome').addEventListener('input',e=>e.target.value=limpo(e.target.value));
+$('#nm-criar').addEventListener('click',async()=>{
+  const nova=S.goals[S.goals.length-1];
+  const {error}=await db.from('metas').insert({nome:nova.n});
+  erro(error); carregar();
+});
+document.addEventListener('click',async e=>{
+  if(!e.target.closest('[data-toast="Meta excluída."]')||!S.detail||!S.detail.id) return;
+  const {error}=await db.from('metas').update({arquivada_em:hoje()}).eq('id',S.detail.id);
+  if(!erro(error)) carregar();
+},true);
+
+/* ranking e amigos */
+const lista=$('#am-list'); lista.style.display='none';
+const caixa=document.createElement('div'); caixa.style.cssText='display:flex;flex-direction:column;gap:9px;color:var(--ink)';
+lista.before(caixa);
+function linha(texto,rotulo,acao){
+  const d=document.createElement('div'); d.className='card'; const s=document.createElement('span'); s.className='grow'; s.textContent=texto; d.append(s);
+  if(rotulo){ const b=document.createElement('button'); b.textContent=rotulo; b.style.cssText='color:var(--r);font-weight:700'; b.onclick=acao; d.append(b); }
+  caixa.append(d);
+}
+async function ranking(){
+  if(!eu) return;
+  const [r,p]=await Promise.all([db.rpc('ranking'), db.from('amizades').select('de').eq('para',eu.id).eq('aceita',false)]);
+  if(erro(r.error||p.error)) return;
+  caixa.textContent='';
+  linha('Teu código: '+S.codigo,'Adicionar amigo',async()=>{
+    const cod=prompt('Código do amigo:'); if(!cod) return;
+    const {error}=await db.rpc('pedir_amizade',{cod:cod.trim()}); if(!erro(error)) toast('Pedido enviado, se o código existir.');
+  });
+  for(const x of p.data){
+    const q=await db.from('perfis').select('apelido').eq('id',x.de).single();
+    linha('Pedido de '+(q.data?q.data.apelido:'alguém'),'Aceitar',async()=>{ await db.from('amizades').update({aceita:true}).eq('de',x.de).eq('para',eu.id); ranking(); });
+  }
+  linha('PESSOAS MAIS EXEMPLARES DA SEMANA');
+  r.data.forEach((x,i)=>linha(`${i+1}º ${x.apelido} · ${x.percentual}%`));
+  if(!r.data.length) linha('Entra no ranking quem tiver 3 dias ativos.');
+  linha('Conta','Sair',async()=>{ await db.auth.signOut(); location.reload(); });
+}
+new MutationObserver(()=>{ if(!$('#amigos').hidden) ranking(); }).observe($('#amigos'),{attributes:true,attributeFilter:['hidden']});
 })();
+
+})();
+</script>
+
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');</script>
+<style>
+/* efeito de toque: o botão afunda e uma bolha cresce a partir do dedo */
+#phone button,#phone [data-go]{transition:scale .15s ease;-webkit-tap-highlight-color:transparent}
+#phone button:active,#phone [data-go]:active{scale:.95}
+.bolha-caixa{position:fixed;overflow:hidden;pointer-events:none;z-index:999}
+.bolha{position:absolute;border-radius:50%;background:rgba(196,0,0,.22);border:1.5px solid rgba(255,255,255,.7);animation:bolha .5s ease-out forwards}
+.bolha.clara{background:rgba(255,255,255,.35)}
+@keyframes bolha{from{transform:scale(0);opacity:1}to{transform:scale(1);opacity:0}}
+/* mais capricho */
+#phone .btn:not(.w):not(.o):not(.dash){background:linear-gradient(180deg,#d61414,#b00000);box-shadow:0 6px 14px rgba(196,0,0,.28)}
+#phone .card{box-shadow:0 3px 10px rgba(0,0,0,.05)}
+/* app instalado: esconde a lista de telas do protótipo */
+@media (display-mode:standalone){.panel{display:none}body{padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}}
+@media (prefers-reduced-motion:reduce){.bolha-caixa{display:none}}
+</style>
+<script>
+document.addEventListener('pointerdown',e=>{
+  const alvo=e.target.closest('#phone button,#phone [data-go]');
+  if(!alvo)return;
+  const r=alvo.getBoundingClientRect(), caixa=document.createElement('div'), b=document.createElement('div');
+  const t=2*Math.hypot(r.width,r.height);
+  caixa.className='bolha-caixa';
+  Object.assign(caixa.style,{left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px',borderRadius:getComputedStyle(alvo).borderRadius});
+  b.className='bolha'+(alvo.matches('.btn:not(.w):not(.o):not(.dash)')?' clara':'');
+  Object.assign(b.style,{width:t+'px',height:t+'px',left:e.clientX-r.left-t/2+'px',top:e.clientY-r.top-t/2+'px'});
+  caixa.append(b);document.body.append(caixa);
+  setTimeout(()=>caixa.remove(),550);
+});
 </script>
